@@ -3,9 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time;
-use hyper::{Body, Client, Method, Request, Uri};
-use hyper::client::HttpConnector;
-use http::HeaderValue;
+use hyper::{Method, Request, Uri};
+use hyper_util::client::legacy::{Client, connect::HttpConnector};
+use hyper_util::rt::TokioExecutor;
+use http_body_util::{BodyExt, Full};
+use bytes::Bytes;
 
 #[derive(Serialize, Deserialize)]
 struct RequestInfo {
@@ -42,7 +44,7 @@ async fn hyper_client() {
     connector.set_keepalive(Some(Duration::from_secs(60)));
     connector.set_nodelay(true);
     
-    let client = Client::builder()
+    let client = Client::builder(TokioExecutor::new())
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(10)
         .build(connector);
@@ -56,13 +58,13 @@ async fn hyper_client() {
         let uri: Uri = "http://127.0.0.1:8080/echo".parse().unwrap();
         let json_body = r#"{"message": "Hello from hyper client", "timestamp": "2024-01-01T00:00:00Z"}"#;
         
-        let mut request = Request::builder()
+        let request = Request::builder()
             .method(Method::POST)
             .uri(uri)
             .header("User-Agent", "hyper-keep-alive-client")
             .header("Content-Type", "application/json")
             .header("Connection", "keep-alive")
-            .body(Body::from(json_body))
+            .body(Full::new(Bytes::from(json_body)))
             .unwrap();
 
         let response = client.request(request).await;
@@ -72,7 +74,7 @@ async fn hyper_client() {
                 println!("✅ Hyper 客户端请求成功，状态码: {}", resp.status());
                 
                 // 读取响应体
-                let body_bytes = hyper::body::to_bytes(resp.into_body()).await.unwrap();
+                let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
                 let body_str = String::from_utf8_lossy(&body_bytes);
                 println!("📥 服务器响应: {}", body_str);
                 println!("---");
@@ -132,14 +134,14 @@ async fn main() -> std::io::Result<()> {
     println!("🚀 启动 HTTP 服务器和客户端...");
 
     // 启动 reqwest 客户端任务
-    let reqwest_task = tokio::spawn(async {
+    let _reqwest_task = tokio::spawn(async {
         // 等待服务器启动
         tokio::time::sleep(Duration::from_secs(2)).await;
         reqwest_client().await;
     });
     
     // 启动 hyper 客户端任务，延迟 4 秒启动以错开请求时间
-    let hyper_task = tokio::spawn(async {
+    let _hyper_task = tokio::spawn(async {
         // 等待服务器启动，并与 reqwest 客户端错开 2 秒
         tokio::time::sleep(Duration::from_secs(4)).await;
         hyper_client().await;
