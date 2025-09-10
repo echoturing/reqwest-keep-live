@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time;
+use hyper::{Body, Client, Method, Request, Uri};
+use hyper::client::HttpConnector;
+use http::HeaderValue;
 
 #[derive(Serialize, Deserialize)]
 struct RequestInfo {
@@ -32,8 +35,57 @@ async fn echo_request(req: HttpRequest, body: web::Bytes) -> Result<HttpResponse
     Ok(HttpResponse::Ok().json(request_info))
 }
 
+// HTTP 客户端函数 - 使用 hyper 实现长连接
+async fn hyper_client() {
+    // 创建 hyper 客户端，配置长连接参数
+    let mut connector = HttpConnector::new();
+    connector.set_keepalive(Some(Duration::from_secs(60)));
+    connector.set_nodelay(true);
+    
+    let client = Client::builder()
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(10)
+        .build(connector);
+
+    let mut interval = time::interval(Duration::from_secs(4)); // 每 4 秒发送一次请求
+
+    loop {
+        interval.tick().await;
+        
+        // 构建请求
+        let uri: Uri = "http://127.0.0.1:8080/echo".parse().unwrap();
+        let json_body = r#"{"message": "Hello from hyper client", "timestamp": "2024-01-01T00:00:00Z"}"#;
+        
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("User-Agent", "hyper-keep-alive-client")
+            .header("Content-Type", "application/json")
+            .header("Connection", "keep-alive")
+            .body(Body::from(json_body))
+            .unwrap();
+
+        let response = client.request(request).await;
+
+        match response {
+            Ok(resp) => {
+                println!("✅ Hyper 客户端请求成功，状态码: {}", resp.status());
+                
+                // 读取响应体
+                let body_bytes = hyper::body::to_bytes(resp.into_body()).await.unwrap();
+                let body_str = String::from_utf8_lossy(&body_bytes);
+                println!("📥 服务器响应: {}", body_str);
+                println!("---");
+            }
+            Err(e) => {
+                eprintln!("❌ Hyper 客户端请求失败: {}", e);
+            }
+        }
+    }
+}
+
 // HTTP 客户端函数 - 使用 reqwest 实现长连接
-async fn http_client() {
+async fn reqwest_client() {
     // 创建 reqwest 客户端，使用默认的连接池配置
     // reqwest 默认启用 keep-alive 和连接池
     let client = reqwest::Client::builder()
@@ -43,7 +95,7 @@ async fn http_client() {
         .build()
         .unwrap();
     
-    let mut interval = time::interval(Duration::from_secs(1));
+    let mut interval = time::interval(Duration::from_secs(4)); // 每 4 秒发送一次请求，与 hyper 客户端错开 2 秒
 
     loop {
         interval.tick().await;
@@ -52,6 +104,7 @@ async fn http_client() {
         let response = client
             .post("http://127.0.0.1:8080/echo")
             .header("User-Agent", "reqwest-keep-alive-client")
+            .header("Connection", "keep-alive")
             .json(&serde_json::json!({
                 "message": "Hello from client",
                 "timestamp": "2024-01-01T00:00:00Z"
@@ -78,11 +131,18 @@ async fn http_client() {
 async fn main() -> std::io::Result<()> {
     println!("🚀 启动 HTTP 服务器和客户端...");
 
-    // 启动 HTTP 客户端任务
-    tokio::spawn(async {
+    // 启动 reqwest 客户端任务
+    let reqwest_task = tokio::spawn(async {
         // 等待服务器启动
         tokio::time::sleep(Duration::from_secs(2)).await;
-        http_client().await;
+        reqwest_client().await;
+    });
+    
+    // 启动 hyper 客户端任务，延迟 4 秒启动以错开请求时间
+    let hyper_task = tokio::spawn(async {
+        // 等待服务器启动，并与 reqwest 客户端错开 2 秒
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        hyper_client().await;
     });
 
     // 启动 HTTP 服务器

@@ -1265,6 +1265,8 @@ name = "reqwest-keep-live"
 version = "0.1.0"
 dependencies = [
  "actix-web",
+ "http",
+ "hyper",
  "reqwest",
  "serde",
  "serde_json",
